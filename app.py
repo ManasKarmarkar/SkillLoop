@@ -535,6 +535,12 @@ with tab_exchanges:
                 if role_is_teacher
                 else '<span class="sl-pill sl-pill-indigo">You learn</span>'
             )
+            existing_video = (ex.get("video_url") or "").strip()
+            video_pill = (
+                '<span class="sl-pill sl-pill-amber">▶ Skill Video Shared</span>'
+                if existing_video
+                else ""
+            )
             st.markdown(
                 f"""
                 <div class="sl-card sl-card-reciprocal">
@@ -543,13 +549,49 @@ with tab_exchanges:
                             <div class="sl-user-name">{styles.esc(ex['requested_skill_name'])} with {styles.esc(partner_name)}</div>
                             <div class="sl-user-meta">Accepted · Completion impact: {credit_preview}</div>
                         </div>
-                        <div class="sl-pill-row" style="margin:0;">{role_pill}<span class="sl-pill sl-pill-teal">accepted</span></div>
+                        <div class="sl-pill-row" style="margin:0;">{video_pill}{role_pill}<span class="sl-pill sl-pill-teal">accepted</span></div>
                     </div>
                     <div class="sl-bio"><strong>Practical task:</strong> {styles.esc(ex['proposed_task'])}</div>
                 </div>
                 """,
                 unsafe_allow_html=True,
             )
+            if existing_video:
+                with st.expander(f"▶ Watch Shared Skill Video — {ex['requested_skill_name']}", expanded=True):
+                    st.video(existing_video)
+                    st.caption(f"Unlisted YouTube link visible to both you and {partner_name}: {existing_video}")
+
+            with st.expander(
+                f"{'Update' if existing_video else 'Add'} Skill Video Link (YouTube Unlisted) — {ex['requested_skill_name']}",
+                expanded=False,
+            ):
+                with st.form(key=f"video_form_active_{active_user_id}_{ex['id']}"):
+                    video_input = st.text_input(
+                        "YouTube Unlisted Video URL",
+                        value=existing_video,
+                        placeholder="https://youtu.be/... or https://www.youtube.com/watch?v=...",
+                        help="Set your YouTube video visibility to Unlisted (not Private) so your exchange partner can watch it here.",
+                    )
+                    vc1, vc2 = st.columns([2, 1])
+                    with vc1:
+                        save_vid = st.form_submit_button("Save Video Link", type="primary", use_container_width=True)
+                    with vc2:
+                        clear_vid = st.form_submit_button("Remove Link", use_container_width=True, disabled=not existing_video)
+                    if save_vid:
+                        try:
+                            saved = db.update_exchange_video_url(int(ex["id"]), active_user_id, video_input)
+                            if saved:
+                                st.toast(f"Skill video shared with {partner_name}!", icon="🎬")
+                            else:
+                                st.toast("Skill video link removed.", icon="🗑️")
+                            st.rerun()
+                        except ValueError as exc:
+                            st.error(str(exc))
+                    elif clear_vid:
+                        db.update_exchange_video_url(int(ex["id"]), active_user_id, "")
+                        st.toast("Skill video link removed.", icon="🗑️")
+                        st.rerun()
+
             with st.expander(f"Mark Completed — {ex['requested_skill_name']} with {partner_name}", expanded=False):
                 with st.form(key=f"complete_form_{ex['id']}"):
                     task_note = st.text_area(
@@ -561,6 +603,12 @@ with tab_exchanges:
                         "Peer feedback comment (required)",
                         placeholder="Share constructive, honest feedback for the Skill Passport...",
                         height=72,
+                    )
+                    completion_video_url = st.text_input(
+                        "YouTube Unlisted Video URL (optional)",
+                        value=existing_video,
+                        placeholder="https://youtu.be/... or https://www.youtube.com/watch?v=...",
+                        help="Shared with both participants and surfaced on both Skill Passports.",
                     )
                     done_btn = st.form_submit_button(
                         "Complete Exchange & Settle Skill Credits",
@@ -574,6 +622,7 @@ with tab_exchanges:
                                 actor_id=active_user_id,
                                 task_note=task_note,
                                 feedback_comment=feedback_comment,
+                                video_url=completion_video_url,
                             )
                             st.toast(
                                 f"Completed! Settled {summary['credit_value']} Skill Credit and updated both Skill Passports.",
@@ -597,6 +646,12 @@ with tab_exchanges:
                 if role_is_teacher
                 else f'<span class="sl-pill sl-pill-amber">−{int(ex["credit_value"])} Credit Used</span>'
             )
+            existing_video = (ex.get("video_url") or "").strip()
+            video_pill = (
+                '<span class="sl-pill sl-pill-amber">▶ Skill Video Shared</span>'
+                if existing_video
+                else ""
+            )
             st.markdown(
                 f"""
                 <div class="sl-card">
@@ -605,7 +660,7 @@ with tab_exchanges:
                             <div class="sl-user-name">{styles.esc(ex['requested_skill_name'])} · with {styles.esc(partner_name)}</div>
                             <div class="sl-user-meta">Completed {styles.esc(ex['completed_at'])}</div>
                         </div>
-                        <div class="sl-pill-row" style="margin:0;">{credit_pill}<span class="sl-pill sl-pill-green">completed</span></div>
+                        <div class="sl-pill-row" style="margin:0;">{video_pill}{credit_pill}<span class="sl-pill sl-pill-green">completed</span></div>
                     </div>
                     <div class="sl-bio"><strong>Task:</strong> {styles.esc(ex['proposed_task'])}</div>
                     <div class="sl-bio"><strong>Completion note:</strong> {styles.esc(ex['completion_note'])}</div>
@@ -614,6 +669,41 @@ with tab_exchanges:
                 """,
                 unsafe_allow_html=True,
             )
+            if existing_video:
+                with st.expander(f"▶ Watch Shared Skill Video — {ex['requested_skill_name']}", expanded=True):
+                    st.video(existing_video)
+                    st.caption(f"Unlisted YouTube link visible to both you and {partner_name}: {existing_video}")
+
+            with st.expander(
+                f"{'Update' if existing_video else 'Add'} Skill Video Link (YouTube Unlisted) — {ex['requested_skill_name']}",
+                expanded=False,
+            ):
+                with st.form(key=f"video_form_completed_{active_user_id}_{ex['id']}"):
+                    video_input = st.text_input(
+                        "YouTube Unlisted Video URL",
+                        value=existing_video,
+                        placeholder="https://youtu.be/... or https://www.youtube.com/watch?v=...",
+                        help="Set your YouTube video visibility to Unlisted (not Private) so your exchange partner can watch it here.",
+                    )
+                    vc1, vc2 = st.columns([2, 1])
+                    with vc1:
+                        save_vid = st.form_submit_button("Save Video Link", type="primary", use_container_width=True)
+                    with vc2:
+                        clear_vid = st.form_submit_button("Remove Link", use_container_width=True, disabled=not existing_video)
+                    if save_vid:
+                        try:
+                            saved = db.update_exchange_video_url(int(ex["id"]), active_user_id, video_input)
+                            if saved:
+                                st.toast(f"Skill video shared with {partner_name}!", icon="🎬")
+                            else:
+                                st.toast("Skill video link removed.", icon="🗑️")
+                            st.rerun()
+                        except ValueError as exc:
+                            st.error(str(exc))
+                    elif clear_vid:
+                        db.update_exchange_video_url(int(ex["id"]), active_user_id, "")
+                        st.toast("Skill video link removed.", icon="🗑️")
+                        st.rerun()
 
         if declined_list:
             with st.expander(f"Declined / Cancelled History ({len(declined_list)})"):
@@ -724,6 +814,8 @@ with tab_passport:
                 else '<span class="sl-pill sl-pill-indigo">Learned</span>'
             )
             cat_badge = f'<span class="sl-pill">{styles.esc(entry["skill_category"])}</span>'
+            entry_video = (entry.get("video_url") or "").strip()
+            video_badge = '<span class="sl-pill sl-pill-amber">▶ Video</span>' if entry_video else ""
             st.markdown(
                 f"""
                 <div class="sl-card">
@@ -732,7 +824,7 @@ with tab_passport:
                             <div class="sl-user-name">{styles.esc(entry['skill_name'])}</div>
                             <div class="sl-user-meta">With {styles.esc(entry['partner_name'])} ({styles.esc(entry['partner_role'])}) · {styles.esc(entry['completed_at'])}</div>
                         </div>
-                        <div class="sl-pill-row" style="margin:0;">{dir_badge}{cat_badge}</div>
+                        <div class="sl-pill-row" style="margin:0;">{video_badge}{dir_badge}{cat_badge}</div>
                     </div>
                     <div class="sl-bio"><strong>Practical task:</strong> {styles.esc(entry['practical_task'])}</div>
                     <div class="sl-bio"><strong>Evidence note:</strong> {styles.esc(entry['task_note'])}</div>
@@ -741,6 +833,9 @@ with tab_passport:
                 """,
                 unsafe_allow_html=True,
             )
+            if entry_video:
+                with st.expander(f"▶ Watch Skill Video — {entry['skill_name']}", expanded=True):
+                    st.video(entry_video)
 
 
 # ===========================================================================

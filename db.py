@@ -7,11 +7,13 @@ to guarantee atomic completion and prevent double-crediting.
 
 from __future__ import annotations
 
+import re
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
+from urllib.parse import parse_qs, urlparse
 
 DEFAULT_DB_PATH = Path(__file__).resolve().parent / "skillloop.db"
 
@@ -111,6 +113,7 @@ CREATE TABLE IF NOT EXISTS exchanges (
     status TEXT NOT NULL CHECK (status IN ('pending', 'accepted', 'completed', 'declined')),
     completion_note TEXT NOT NULL DEFAULT '',
     feedback_comment TEXT NOT NULL DEFAULT '',
+    video_url TEXT NOT NULL DEFAULT '',
     credit_value INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
@@ -153,9 +156,58 @@ CREATE TABLE IF NOT EXISTS passport_entries (
 """
 
 
+def normalize_youtube_url(raw_url: str) -> str:
+    """Validate and normalize a YouTube URL (including unlisted videos).
+
+    Returns an empty string if raw_url is blank; otherwise returns a clean
+    https://www.youtube.com/watch?v=<id> URL suitable for st.video().
+    """
+    cleaned = raw_url.strip()
+    if not cleaned:
+        return ""
+
+    parsed = urlparse(cleaned)
+    if parsed.scheme not in ("http", "https"):
+        raise ValueError(
+            "Please paste a valid YouTube URL starting with https:// (e.g., https://youtu.be/... or https://www.youtube.com/watch?v=...)."
+        )
+
+    host = (parsed.netloc or "").lower().split(":")[0]
+    if host.startswith("www."):
+        host = host[4:]
+    if host.startswith("m."):
+        host = host[2:]
+
+    video_id = ""
+    path_parts = [p for p in parsed.path.split("/") if p]
+
+    if host == "youtu.be":
+        video_id = path_parts[0] if path_parts else ""
+    elif host in ("youtube.com", "youtube-nocookie.com"):
+        if parsed.path == "/watch":
+            video_id = parse_qs(parsed.query).get("v", [""])[0]
+        elif len(path_parts) >= 2 and path_parts[0] in ("shorts", "embed", "live", "v"):
+            video_id = path_parts[1]
+
+    if not re.fullmatch(r"[A-Za-z0-9_-]{6,20}", video_id or ""):
+        raise ValueError(
+            "Please paste a valid YouTube video link (watch, youtu.be, shorts, or embed). "
+            "Make sure the video is set to Unlisted or Public."
+        )
+
+    return f"https://www.youtube.com/watch?v={video_id}"
+
+
 def create_schema(db_path: str | Path | None = None) -> None:
     with get_connection(db_path) as conn:
         conn.executescript(SCHEMA_SQL)
+        # Lightweight forward migration for existing databases missing video_url
+        cols = {
+            str(row["name"])
+            for row in conn.execute("PRAGMA table_info(exchanges)").fetchall()
+        }
+        if "video_url" not in cols:
+            conn.execute("ALTER TABLE exchanges ADD COLUMN video_url TEXT NOT NULL DEFAULT ''")
 
 
 def init_db(db_path: str | Path | None = None) -> None:
@@ -590,11 +642,47 @@ def decline_exchange(
             raise
 
 
+def update_exchange_video_url(
+    exchange_id: int,
+    actor_id: int,
+    video_url: str,
+    db_path: str | Path | None = None,
+) -> str:
+    """Attach, update, or clear a shared unlisted YouTube URL on an exchange."""
+    normalized = normalize_youtube_url(video_url)
+    now = _utc_now()
+    with get_connection(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            row = conn.execute(
+                "SELECT id, requester_id, provider_id, status FROM exchanges WHERE id = ?",
+                (exchange_id,),
+            ).fetchone()
+            if not row:
+                raise ValueError("Exchange not found.")
+            if actor_id not in (int(row["requester_id"]), int(row["provider_id"])):
+                raise ValueError("Only exchange participants can update the skill video URL.")
+            if row["status"] not in ("accepted", "completed"):
+                raise ValueError(
+                    "You can attach a skill video once the exchange is accepted or completed."
+                )
+            conn.execute(
+                "UPDATE exchanges SET video_url = ?, updated_at = ? WHERE id = ?",
+                (normalized, now, exchange_id),
+            )
+            conn.execute("COMMIT")
+            return normalized
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+
+
 def complete_exchange(
     exchange_id: int,
     actor_id: int,
     task_note: str,
     feedback_comment: str,
+    video_url: str | None = None,
     db_path: str | Path | None = None,
 ) -> dict[str, Any]:
     """Atomically complete an accepted exchange, update Skill Credits, and record Skill Passport.
@@ -655,6 +743,10 @@ def complete_exchange(
                 raise ValueError("Credits have already been settled for this exchange.")
 
             credit_value = int(ex["credit_value"])
+            if video_url is not None and video_url.strip():
+                resolved_video_url = normalize_youtube_url(video_url)
+            else:
+                resolved_video_url = str(ex["video_url"] or "")
 
             # Guard transition atomically
             cur = conn.execute(
@@ -663,11 +755,12 @@ def complete_exchange(
                 SET status = 'completed',
                     completion_note = ?,
                     feedback_comment = ?,
+                    video_url = ?,
                     updated_at = ?,
                     completed_at = ?
                 WHERE id = ? AND status = 'accepted'
                 """,
-                (clean_note, clean_feedback, now, completed_date, exchange_id),
+                (clean_note, clean_feedback, resolved_video_url, now, completed_date, exchange_id),
             )
             if cur.rowcount != 1:
                 raise ValueError("Exchange could not be completed because it is no longer accepted.")
@@ -829,10 +922,12 @@ def get_passport_for_user(
                    s.category AS skill_category,
                    partner.name AS partner_name,
                    partner.role AS partner_role,
-                   partner.neighborhood AS partner_neighborhood
+                   partner.neighborhood AS partner_neighborhood,
+                   e.video_url AS video_url
             FROM passport_entries p
             JOIN skills s ON s.id = p.skill_id
             JOIN users partner ON partner.id = p.partner_id
+            JOIN exchanges e ON e.id = p.exchange_id
             WHERE p.user_id = ?
             ORDER BY p.completed_at DESC, p.id DESC
             """,
@@ -919,6 +1014,7 @@ def build_passport_markdown(user_id: int, db_path: str | Path | None = None) -> 
                     f"- **Practical Task:** {e['practical_task']}",
                     f"- **Completion Note:** {e['task_note']}",
                     f"- **Peer Feedback:** \"{e['peer_feedback']}\"",
+                    *([f"- **Skill Video:** {e['video_url']}"] if e.get("video_url") else []),
                     "",
                 ]
             )

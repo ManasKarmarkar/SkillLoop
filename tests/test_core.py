@@ -158,3 +158,137 @@ def test_reset_db_restores_seeded_state(temp_db: Path) -> None:
     assert len(db.get_all_users(db_path=temp_db)) == 9
     db.reset_db(db_path=temp_db)
     assert len(db.get_all_users(db_path=temp_db)) == 8
+
+
+def test_youtube_url_normalization_and_validation() -> None:
+    assert db.normalize_youtube_url("") == ""
+    assert (
+        db.normalize_youtube_url("https://youtu.be/dQw4w9WgXcQ?si=abc123")
+        == "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+    )
+    assert (
+        db.normalize_youtube_url("https://www.youtube.com/watch?v=abcDEF12345&t=30s")
+        == "https://www.youtube.com/watch?v=abcDEF12345"
+    )
+    assert (
+        db.normalize_youtube_url("https://youtube.com/shorts/xyz789_-ABC")
+        == "https://www.youtube.com/watch?v=xyz789_-ABC"
+    )
+    assert (
+        db.normalize_youtube_url("https://www.youtube.com/embed/123456abcde")
+        == "https://www.youtube.com/watch?v=123456abcde"
+    )
+    with pytest.raises(ValueError, match="valid YouTube"):
+        db.normalize_youtube_url("https://example.com/video.mp4")
+    with pytest.raises(ValueError, match="valid YouTube"):
+        db.normalize_youtube_url("javascript:alert(1)")
+
+
+def test_shared_unlisted_youtube_video_visible_across_profiles(temp_db: Path) -> None:
+    """Video URL saved by one exchange participant is visible to the partner in Exchange Hub and Skill Passport."""
+    aarav = db.get_user_by_name("Aarav Mehta", db_path=temp_db)
+    priya = db.get_user_by_name("Priya Nair", db_path=temp_db)
+    assert aarav is not None and priya is not None
+
+    # Pick a seeded completed exchange between Aarav and Priya
+    completed = db.get_exchanges_for_user(aarav["id"], db_path=temp_db)["completed"]
+    shared_ex = next(
+        e for e in completed if {e["requester_id"], e["provider_id"]} == {aarav["id"], priya["id"]}
+    )
+    ex_id = int(shared_ex["id"])
+
+    # Non-participant cannot update it
+    kabir = db.get_user_by_name("Kabir Sharma", db_path=temp_db)
+    assert kabir is not None
+    with pytest.raises(ValueError, match="Only exchange participants"):
+        db.update_exchange_video_url(
+            ex_id, kabir["id"], "https://youtu.be/dQw4w9WgXcQ", db_path=temp_db
+        )
+
+    # Aarav attaches an unlisted YouTube URL
+    saved_url = db.update_exchange_video_url(
+        ex_id, aarav["id"], "https://youtu.be/dQw4w9WgXcQ?si=unlisteddemo", db_path=temp_db
+    )
+    assert saved_url == "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+
+    # Priya sees the exact normalized URL in both Exchange Hub and Skill Passport
+    priya_ex = next(
+        e
+        for e in db.get_exchanges_for_user(priya["id"], db_path=temp_db)["completed"]
+        if int(e["id"]) == ex_id
+    )
+    assert priya_ex["video_url"] == saved_url
+
+    priya_passport = next(
+        p for p in db.get_passport_for_user(priya["id"], db_path=temp_db) if int(p["exchange_id"]) == ex_id
+    )
+    assert priya_passport["video_url"] == saved_url
+
+    # Exported Markdown passport also includes the link
+    md = db.build_passport_markdown(priya["id"], db_path=temp_db)
+    assert saved_url in md
+
+    # Clearing removes it for both profiles
+    db.update_exchange_video_url(ex_id, priya["id"], "", db_path=temp_db)
+    aarav_ex = next(
+        e
+        for e in db.get_exchanges_for_user(aarav["id"], db_path=temp_db)["completed"]
+        if int(e["id"]) == ex_id
+    )
+    assert aarav_ex["video_url"] == ""
+
+
+def test_video_url_saved_on_completion_and_migration(tmp_path: Path) -> None:
+    """Completing an accepted exchange with a YouTube URL stores it; legacy DBs without column migrate cleanly."""
+    import sqlite3
+
+    db_path = tmp_path / "legacy.db"
+    db.init_db(db_path)
+
+    # Verify completion with video_url
+    aarav = db.get_user_by_name("Aarav Mehta", db_path=db_path)
+    dev = db.get_user_by_name("Dev Patel", db_path=db_path)
+    assert aarav is not None and dev is not None
+    active = db.get_exchanges_for_user(aarav["id"], db_path=db_path)["active"]
+    ex = next(e for e in active if e["provider_id"] == dev["id"])
+
+    db.complete_exchange(
+        exchange_id=int(ex["id"]),
+        actor_id=dev["id"],
+        task_note="Uploaded editing breakdown video.",
+        feedback_comment="Super clear editing flow.",
+        video_url="https://youtu.be/M7lc1UVf-VE",
+        db_path=db_path,
+    )
+    aarav_passport = next(
+        p for p in db.get_passport_for_user(aarav["id"], db_path=db_path) if int(p["exchange_id"]) == int(ex["id"])
+    )
+    assert aarav_passport["video_url"] == "https://www.youtube.com/watch?v=M7lc1UVf-VE"
+
+    # Simulate a legacy database without video_url column
+    legacy_path = tmp_path / "no_video_col.db"
+    with sqlite3.connect(str(legacy_path)) as conn:
+        conn.execute(
+            """
+            CREATE TABLE exchanges (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                requester_id INTEGER NOT NULL,
+                provider_id INTEGER NOT NULL,
+                requested_skill_id INTEGER NOT NULL,
+                offered_skill_id INTEGER,
+                is_reciprocal INTEGER NOT NULL DEFAULT 0,
+                proposed_task TEXT NOT NULL,
+                status TEXT NOT NULL,
+                completion_note TEXT NOT NULL DEFAULT '',
+                feedback_comment TEXT NOT NULL DEFAULT '',
+                credit_value INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                completed_at TEXT
+            )
+            """
+        )
+    db.create_schema(legacy_path)
+    with sqlite3.connect(str(legacy_path)) as conn:
+        cols = {row[1] for row in conn.execute("PRAGMA table_info(exchanges)").fetchall()}
+    assert "video_url" in cols
