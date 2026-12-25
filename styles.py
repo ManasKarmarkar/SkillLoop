@@ -49,13 +49,28 @@ section[data-testid="stSidebar"] .block-container {
 }
 
 .block-container {
-    padding-top: 1.4rem;
+    padding-top: 1.5rem !important;
     padding-bottom: 3rem;
     max-width: 1180px;
 }
 
-/* Hide default footer clutter */
-footer { visibility: hidden; }
+/* Hide Streamlit's top header bar (Share, Star, Fork, GitHub icons) */
+header[data-testid="stHeader"] {
+    display: none !important;
+}
+
+/* Hide the bottom-right "Manage app" button on Streamlit Community Cloud */
+div[data-testid="manage-app-button"],
+.stAppDeployButton,
+._profileContainer_gzau3_53 {
+    display: none !important;
+}
+
+/* Hide the default Streamlit footer */
+footer {
+    visibility: hidden !important;
+}
+
 #MainMenu { visibility: hidden; }
 
 /* Navigation Tabs */
