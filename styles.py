@@ -49,19 +49,36 @@ section[data-testid="stSidebar"] .block-container {
 }
 
 .block-container {
-    padding-top: 1.5rem !important;
+    padding-top: 2rem !important;
     padding-bottom: 3rem;
     max-width: 1180px;
 }
 
-/* Hide Streamlit's top header bar (Share, Star, Fork, GitHub icons) */
-header[data-testid="stHeader"] {
+/* Keep header & toolbar containers transparent & click-through so the sidebar expand button stays usable */
+header[data-testid="stHeader"],
+[data-testid="stToolbar"] {
+    background: transparent !important;
+    pointer-events: none;
+}
+
+/* Hide Streamlit's right-side toolbar items (Share, Star, Fork, GitHub icons, Deploy, Menu) */
+[data-testid="stToolbarActions"],
+.stAppDeployButton,
+[data-testid="stDecoration"],
+[data-testid="stMainMenu"] {
     display: none !important;
+}
+
+/* Re-enable visibility and clicks on the sidebar expand button */
+button[data-testid="stExpandSidebarButton"],
+div[data-testid="collapsedControl"] {
+    pointer-events: auto !important;
+    visibility: visible !important;
+    display: flex !important;
 }
 
 /* Hide the bottom-right "Manage app" button on Streamlit Community Cloud */
 div[data-testid="manage-app-button"],
-.stAppDeployButton,
 ._profileContainer_gzau3_53 {
     display: none !important;
 }
